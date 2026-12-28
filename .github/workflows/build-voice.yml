@@ -60,6 +60,17 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$WORK"
           df -h / "$WORK"
 
+      - name: CMake 3.x (the RHVoice tree does not configure under CMake 4)
+        run: |
+          set -euo pipefail
+          cmake --version | head -1 || true
+          python3 -m pip install --quiet "cmake==3.31.6"
+          CM=$(python3 -c 'import sys, os; print(os.path.join(sys.prefix, "bin", "cmake"))')
+          [ -x "$CM" ] || CM=$(command -v cmake)
+          sudo ln -sf "$CM" /usr/local/bin/cmake
+          hash -r
+          cmake --version | head -1
+
       - name: Clone Fasih-Android
         run: |
           set -euo pipefail
