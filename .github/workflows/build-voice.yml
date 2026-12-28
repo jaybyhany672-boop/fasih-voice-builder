@@ -202,6 +202,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORK/fasih"
+          # make_packs.py looks for the bundled voices next to its own tools/ folder;
+          # in this layout they are at the repository root.
+          ln -sfn "$PWD/voices" native/fasih-engine/voices
           FASIH_ONLY="$NAME," FASIH_PREMIUM="$WORK/voice-work/voice/$NAME" \
             python3 native/fasih-engine/tools/make_packs.py 1.0 "$WORK/packs"
           ls -l "$WORK/packs"
