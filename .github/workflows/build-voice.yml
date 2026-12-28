@@ -60,6 +60,11 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$WORK"
           df -h / "$WORK"
 
+      - name: Python 3.12 (the training scripts run multiprocessing.Pool from a heredoc, which Python 3.14's forkserver start method cannot re-import)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: CMake 3.x (the RHVoice tree does not configure under CMake 4)
         run: |
           set -euo pipefail
