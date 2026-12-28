@@ -203,6 +203,40 @@ jobs:
           du -sh "$C"
           ls "$C" | head
 
+      - name: Normalise audio the training scripts cannot read
+        run: |
+          set -euo pipefail
+          W="$WORK/corpus/wavs"
+          [ -d "$W" ] || { echo "no wavs/ folder"; exit 1; }
+          python3 - "$W" > /tmp/bad.txt <<'PY'
+          import os, sys
+          import soundfile as sf
+          W = sys.argv[1]
+          bad = []
+          for f in sorted(os.listdir(W)):
+              if not f.lower().endswith(".wav"):
+                  continue
+              try:
+                  if sf.info(os.path.join(W, f)).frames == 0:
+                      bad.append(f)
+              except Exception:
+                  bad.append(f)
+          print("\n".join(bad))
+          PY
+          n=$(grep -c . /tmp/bad.txt || true)
+          echo "files the training pipeline cannot read as-is: $n"
+          if [ "$n" -gt 0 ]; then
+            grep . /tmp/bad.txt | head -5
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+            export W
+            grep . /tmp/bad.txt | xargs -r -P "$(nproc)" -I{} bash -c '
+              f="{}"
+              ffmpeg -loglevel error -y -i "$W/$f" -c:a pcm_s16le -ar 24000 -ac 1 "$W/.tmp-$f" && mv "$W/.tmp-$f" "$W/$f"
+            '
+            echo "converted $n file(s) to 24 kHz mono PCM wav"
+          fi
+
       - name: Validate corpus
         run: |
           set -euo pipefail
