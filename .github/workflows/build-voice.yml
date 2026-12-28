@@ -209,8 +209,9 @@ jobs:
             fi
             if [ ! -f "$C/metadata.csv" ]; then
               echo "no metadata.csv in the delivery; building it from the wavs and the master list"
-              curl -fL --retry 3 -o "$T/master.csv" "$MASTER_URL"
-              python3 - "$C" "$T/master.csv" <<'PY'
+              M=$(mktemp -d)
+              curl -fL --retry 3 -o "$M/master.csv" "$MASTER_URL"
+              python3 - "$C" "$M/master.csv" <<'PY'
           import os, sys
           C, master = sys.argv[1], sys.argv[2]
           txt = {}
@@ -227,7 +228,7 @@ jobs:
                   f.write("%s|%s\n" % (i, txt[i]))
           print("metadata.csv: %d lines" % len(ids))
           PY
-              rm -f "$T/master.csv"
+              rm -rf "$M"
             fi
           fi
           du -sh "$C"
