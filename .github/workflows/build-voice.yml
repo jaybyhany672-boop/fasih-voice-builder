@@ -1,0 +1,216 @@
+name: build-fasih-voice
+
+# Builds the Fasih engine (RHVoice + Fasih's unit-selection backend) from
+# PlanetBlindTech/Fasih-Android, then trains one premium (concatenative) Fasih voice
+# from a corpus, prunes it, packs it, and uploads the result as an artifact.
+# Standard free GitHub-hosted runner only; nothing here spends money.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "smoke = tiny espeak-ng corpus (chain test only); corpus = train from a real corpus"
+        type: choice
+        options:
+          - smoke
+          - corpus
+        default: smoke
+      voice_name:
+        description: "Voice name (ASCII, no spaces) - becomes the voice folder name"
+        default: Marco
+      language:
+        description: "Arabic, English or French"
+        default: Arabic
+      gender:
+        description: "male or female"
+        default: male
+      corpus_url:
+        description: "corpus archive URL (.zip/.tar.gz/.tar.zst with metadata.csv + wavs/). Required when mode=corpus"
+        default: ""
+      fasih_ref:
+        description: "Fasih-Android branch or tag to build"
+        default: main
+      smoke_clips:
+        description: "smoke mode: how many clips to generate"
+        default: "5"
+      workers:
+        description: "parallel workers for training"
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-fasih-voice
+  cancel-in-progress: false
+
+env:
+  FASIH_REPO: PlanetBlindTech/Fasih-Android
+  WORK: /mnt/work
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost 2>/dev/null || true
+          sudo mkdir -p "$WORK"
+          sudo chown -R "$(id -u):$(id -g)" "$WORK"
+          df -h / "$WORK"
+
+      - name: Clone Fasih-Android
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --branch "${{ inputs.fasih_ref }}" \
+            "https://github.com/${FASIH_REPO}.git" "$WORK/fasih"
+          git -C "$WORK/fasih" log -1 --format='Fasih commit: %H %ci %s'
+
+      - name: Build engine (RHVoice + unit backend)
+        run: |
+          set -euo pipefail
+          cd "$WORK/fasih"
+          t0=$(date +%s)
+          bash native/fasih-engine/unit/build_engine.sh
+          secs=$(( $(date +%s) - t0 ))
+          echo "ENGINE_SECONDS=$secs" >> "$GITHUB_ENV"
+          echo "engine build: ${secs}s"
+
+      - name: Verify engine tools
+        run: |
+          set -euo pipefail
+          B="$WORK/fasih/native/fasih-engine"
+          missing=0
+          for f in \
+            "$B/build/rhvoice/b/src/core/libRHVoice_core.so" \
+            "$B/build/rhvoice/b/src/utils/RHVoice-make-hts-labels" \
+            "$B/unit/bin/fasih-us-cli" \
+            "$B/unit/bin/fasih-us-encode" \
+            "$B/unit/bin/fasih-us-decode" \
+            "$B/unit/bin/fasih-us-usage"; do
+            if [ -e "$f" ]; then ls -l "$f"; else echo "MISSING: $f"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Python dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --upgrade pip setuptools wheel cython
+          python3 -m pip install numpy scipy scikit-learn numba pyworld pysptk soundfile soxr
+          python3 -c "import numpy, scipy, sklearn, numba, pyworld, pysptk, soundfile, soxr; print('deps ok:', numpy.__version__, numba.__version__, sklearn.__version__)"
+
+      - name: Prepare corpus
+        env:
+          MODE: ${{ inputs.mode }}
+          CORPUS_URL: ${{ inputs.corpus_url }}
+          CLIPS: ${{ inputs.smoke_clips }}
+        run: |
+          set -euo pipefail
+          C="$WORK/corpus"
+          rm -rf "$C"; mkdir -p "$C/wavs"
+          if [ "$MODE" = "corpus" ]; then
+            if [ -z "$CORPUS_URL" ]; then echo "corpus_url is required when mode=corpus"; exit 1; fi
+            T=$(mktemp -d)
+            echo "downloading corpus: ${CORPUS_URL%%\?*}"
+            curl -fL --retry 3 --retry-delay 5 -o "$T/corpus.bin" "$CORPUS_URL"
+            ls -l "$T/corpus.bin"
+            case "$CORPUS_URL" in
+              *.zip) unzip -q -o "$T/corpus.bin" -d "$C" ;;
+              *.tar.zst) tar --use-compress-program=unzstd -xf "$T/corpus.bin" -C "$C" ;;
+              *.tar.gz|*.tgz) tar -xzf "$T/corpus.bin" -C "$C" ;;
+              *.tar) tar -xf "$T/corpus.bin" -C "$C" ;;
+              *) echo "unknown archive extension in corpus_url"; exit 1 ;;
+            esac
+            rm -rf "$T"
+            if [ ! -f "$C/metadata.csv" ]; then
+              sub=$(find "$C" -maxdepth 2 -name metadata.csv -printf '%h\n' | head -n 1)
+              if [ -n "$sub" ] && [ "$sub" != "$C" ]; then
+                echo "corpus root: $sub"
+                shopt -s dotglob; mv "$sub"/* "$C"/; shopt -u dotglob
+              fi
+            fi
+            [ -f "$C/metadata.csv" ] || { echo "no metadata.csv in the archive"; exit 1; }
+            [ -d "$C/wavs" ] || { echo "no wavs/ in the archive"; exit 1; }
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq espeak-ng
+            i=0
+            while [ "$i" -lt "$CLIPS" ]; do
+              case $(( i % 8 )) in
+                0) s="السَّلَامُ عَلَيْكُمْ وَرَحْمَةُ اللهِ وَبَرَكَاتُهُ" ;;
+                1) s="هَذَا نَصٌّ تَجْرِيبِيٌّ قَصِيرٌ لِاخْتِبَارِ سِلْسِلَةِ التَّدْرِيبِ" ;;
+                2) s="نَحْنُ نَتَعَلَّمُ الْعَرَبِيَّةَ وَنَقْرَأُ الْكُتُبَ كُلَّ يَوْمٍ" ;;
+                3) s="الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ الرَّحْمَنِ الرَّحِيمِ" ;;
+                4) s="ذَهَبَ الطَّالِبُ إِلَى الْمَدْرَسَةِ صَبَاحًا وَعَادَ مَسَاءً" ;;
+                5) s="الْعِلْمُ نُورٌ وَالْجَهْلُ ظَلَامٌ فَاطْلُبِ الْعِلْمَ دَائِمًا" ;;
+                6) s="كَتَبَ الْوَلَدُ رِسَالَةً طَوِيلَةً إِلَى صَدِيقِهِ الْقَدِيمِ" ;;
+                *) s="فِي الصَّبَاحِ نَشْرَبُ الْقَهْوَةَ وَنَقْرَأُ الْأَخْبَارَ" ;;
+              esac
+              id=$(printf 'smoke%03d' $((i + 1)))
+              espeak-ng -v ar -s 145 -w "$C/wavs/$id.wav" "$s"
+              printf '%s|%s\n' "$id" "$s" >> "$C/metadata.csv"
+              i=$((i + 1))
+            done
+          fi
+          wc -l "$C/metadata.csv"
+          ls "$C/wavs" | wc -l
+          du -sh "$C"
+
+      - name: Train premium voice
+        env:
+          NAME: ${{ inputs.voice_name }}
+          LANG: ${{ inputs.language }}
+          GENDER: ${{ inputs.gender }}
+          WORKERS_IN: ${{ inputs.workers }}
+        run: |
+          set -euo pipefail
+          cd "$WORK/fasih"
+          t0=$(date +%s)
+          WORKERS="$WORKERS_IN" bash native/fasih-engine/train_premium_voice.sh \
+            "$NAME" "$WORK/corpus" "$WORK/voice-work" "$LANG" "$GENDER"
+          secs=$(( $(date +%s) - t0 ))
+          echo "TRAIN_SECONDS=$secs" >> "$GITHUB_ENV"
+          echo "training: ${secs}s"
+          du -sh "$WORK/voice-work/voice/$NAME"
+
+      - name: Prune voice
+        run: |
+          set -euo pipefail
+          cd "$WORK/fasih"
+          bash native/fasih-engine/unit/prune_voice.sh "$WORK/voice-work" "${{ inputs.voice_name }}"
+
+      - name: Build voice pack
+        env:
+          NAME: ${{ inputs.voice_name }}
+        run: |
+          set -euo pipefail
+          cd "$WORK/fasih"
+          FASIH_ONLY="$NAME," FASIH_PREMIUM="$WORK/voice-work/voice/$NAME" \
+            python3 native/fasih-engine/tools/make_packs.py 1.0 "$WORK/packs"
+          ls -l "$WORK/packs"
+
+      - name: Upload voice artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fasih-voice-${{ inputs.voice_name }}
+          path: |
+            /mnt/work/voice-work/voice/${{ inputs.voice_name }}
+            /mnt/work/packs
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Fasih voice build"
+            echo ""
+            echo "- mode: \`${{ inputs.mode }}\`"
+            echo "- voice: \`${{ inputs.voice_name }}\` (${{ inputs.language }}, ${{ inputs.gender }})"
+            echo "- Fasih ref: \`${{ inputs.fasih_ref }}\`"
+            echo "- engine build: ${ENGINE_SECONDS:-not reached} s"
+            echo "- training: ${TRAIN_SECONDS:-not reached} s"
+            echo ""
+            echo "Artifact: \`fasih-voice-${{ inputs.voice_name }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
