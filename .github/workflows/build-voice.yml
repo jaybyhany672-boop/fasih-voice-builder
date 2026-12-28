@@ -33,6 +33,9 @@ on:
       corpus_sha256:
         description: "optional: sha256 of the whole archive, checked after the parts are joined"
         default: ""
+      master_metadata_url:
+        description: "master id|text list, used to build metadata.csv when the delivered parts carry only wavs/ + ids.txt"
+        default: "https://github.com/jaybyhany672-boop/fasih-voice-builder/releases/download/corpus-v1/arabic_metadata.csv"
       fasih_ref:
         description: "Fasih-Android branch or tag to build"
         default: main
@@ -135,6 +138,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CORPUS_URL: ${{ inputs.corpus_url }}
           CORPUS_SHA: ${{ inputs.corpus_sha256 }}
+          MASTER_URL: ${{ inputs.master_metadata_url }}
           CLIPS: ${{ inputs.smoke_clips }}
         run: |
           set -euo pipefail
@@ -164,6 +168,7 @@ jobs:
             if [ -z "$CORPUS_URL" ]; then echo "corpus_url is required for mode=$MODE"; exit 1; fi
             T=$(mktemp -d)
             n=0
+            FILES=()
             IFS=',' read -ra PARTS <<< "$CORPUS_URL"
             for u in "${PARTS[@]}"; do
               u="$(echo "$u" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
@@ -172,32 +177,57 @@ jobs:
               out=$(printf '%s/part-%03d' "$T" "$n")
               echo "part $n: ${u%%\?*}"
               curl -fL --retry 3 --retry-delay 5 -o "$out" "$u"
-              ls -l "$out"
+              FILES+=("$out")
             done
             if [ "$n" -eq 0 ]; then echo "no URLs in corpus_url"; exit 1; fi
-            if [ "$n" -gt 1 ]; then cat "$T"/part-* > "$T/corpus.bin"; else mv "$T/part-001" "$T/corpus.bin"; fi
-            ls -l "$T/corpus.bin"
-            if [ -n "$CORPUS_SHA" ]; then
-              echo "$CORPUS_SHA  $T/corpus.bin" | sha256sum -c -
-            fi
-            if tar -tzf "$T/corpus.bin" >/dev/null 2>&1; then
-              tar -xzf "$T/corpus.bin" -C "$C"
-            elif tar --use-compress-program=unzstd -tf "$T/corpus.bin" >/dev/null 2>&1; then
-              tar --use-compress-program=unzstd -xf "$T/corpus.bin" -C "$C"
-            elif unzip -tq "$T/corpus.bin" >/dev/null 2>&1; then
-              unzip -q -o "$T/corpus.bin" -d "$C"
-            elif tar -tf "$T/corpus.bin" >/dev/null 2>&1; then
-              tar -xf "$T/corpus.bin" -C "$C"
+            if tar -tzf "${FILES[0]}" >/dev/null 2>&1 || unzip -tq "${FILES[0]}" >/dev/null 2>&1 \
+               || tar --use-compress-program=unzstd -tf "${FILES[0]}" >/dev/null 2>&1 || tar -tf "${FILES[0]}" >/dev/null 2>&1; then
+              echo "layout: $n archive(s), each one extracted and merged"
+              for f in "${FILES[@]}"; do
+                if tar -tzf "$f" >/dev/null 2>&1; then tar -xzf "$f" -C "$C"
+                elif tar --use-compress-program=unzstd -tf "$f" >/dev/null 2>&1; then tar --use-compress-program=unzstd -xf "$f" -C "$C"
+                elif unzip -tq "$f" >/dev/null 2>&1; then unzip -q -o "$f" -d "$C"
+                else tar -xf "$f" -C "$C"; fi
+              done
             else
-              echo "unrecognised archive (not tar.gz, tar.zst, zip or tar)"; exit 1
+              echo "layout: $n slice(s) of one archive, joined before extracting"
+              if [ "$n" -gt 1 ]; then cat "$T"/part-* > "$T/corpus.bin"; else mv "$T/part-001" "$T/corpus.bin"; fi
+              ls -l "$T/corpus.bin"
+              if [ -n "$CORPUS_SHA" ]; then echo "$CORPUS_SHA  $T/corpus.bin" | sha256sum -c -; fi
+              if tar -tzf "$T/corpus.bin" >/dev/null 2>&1; then tar -xzf "$T/corpus.bin" -C "$C"
+              elif tar --use-compress-program=unzstd -tf "$T/corpus.bin" >/dev/null 2>&1; then tar --use-compress-program=unzstd -xf "$T/corpus.bin" -C "$C"
+              elif unzip -tq "$T/corpus.bin" >/dev/null 2>&1; then unzip -q -o "$T/corpus.bin" -d "$C"
+              else tar -xf "$T/corpus.bin" -C "$C"; fi
             fi
             rm -rf "$T"
-            if [ ! -f "$C/metadata.csv" ]; then
-              sub=$(find "$C" -maxdepth 3 -name metadata.csv -printf '%h\n' | head -n 1)
+            if [ ! -d "$C/wavs" ]; then
+              sub=$(find "$C" -maxdepth 3 -type d -name wavs -printf '%h\n' | head -n 1)
               if [ -n "$sub" ] && [ "$sub" != "$C" ]; then
                 echo "corpus root: $sub"
                 shopt -s dotglob; mv "$sub"/* "$C"/; shopt -u dotglob
               fi
+            fi
+            if [ ! -f "$C/metadata.csv" ]; then
+              echo "no metadata.csv in the delivery; building it from the wavs and the master list"
+              curl -fL --retry 3 -o "$T/master.csv" "$MASTER_URL"
+              python3 - "$C" "$T/master.csv" <<'PY'
+          import os, sys
+          C, master = sys.argv[1], sys.argv[2]
+          txt = {}
+          for line in open(master, encoding="utf-8"):
+              if "|" in line:
+                  i, t = line.rstrip("\n").split("|", 1)
+                  txt[i.strip()] = t.strip()
+          ids = sorted(f[:-4] for f in os.listdir(os.path.join(C, "wavs")) if f.lower().endswith(".wav"))
+          missing = [i for i in ids if i not in txt]
+          if missing:
+              sys.exit("no text in the master list for %d ids, e.g. %s" % (len(missing), missing[:5]))
+          with open(os.path.join(C, "metadata.csv"), "w", encoding="utf-8") as f:
+              for i in ids:
+                  f.write("%s|%s\n" % (i, txt[i]))
+          print("metadata.csv: %d lines" % len(ids))
+          PY
+              rm -f "$T/master.csv"
             fi
           fi
           du -sh "$C"
@@ -288,7 +318,7 @@ jobs:
           du -sh "$WORK/corpus"
 
       - name: Train premium voice
-        if: inputs.mode == 'corpus'
+        if: inputs.mode != 'check'
         env:
           NAME: ${{ inputs.voice_name }}
           LANG: ${{ inputs.language }}
@@ -306,14 +336,14 @@ jobs:
           du -sh "$WORK/voice-work/voice/$NAME"
 
       - name: Prune voice
-        if: inputs.mode == 'corpus'
+        if: inputs.mode != 'check'
         run: |
           set -euo pipefail
           cd "$WORK/fasih"
           bash native/fasih-engine/unit/prune_voice.sh "$WORK/voice-work" "${{ inputs.voice_name }}"
 
       - name: Build voice pack
-        if: inputs.mode == 'corpus'
+        if: inputs.mode != 'check'
         env:
           NAME: ${{ inputs.voice_name }}
         run: |
@@ -327,7 +357,7 @@ jobs:
           ls -l "$WORK/packs"
 
       - name: Upload voice artifact
-        if: inputs.mode == 'corpus'
+        if: inputs.mode != 'check'
         uses: actions/upload-artifact@v4
         with:
           name: fasih-voice-${{ inputs.voice_name }}
