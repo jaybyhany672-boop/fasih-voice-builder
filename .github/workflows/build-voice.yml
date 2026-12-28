@@ -31,8 +31,8 @@ on:
         description: "Fasih-Android branch or tag to build"
         default: main
       smoke_clips:
-        description: "smoke mode: how many clips to generate"
-        default: "5"
+        description: "smoke mode: how many clips to generate (below about 10 the pack step's vector quantizer has fewer units than its 256 clusters)"
+        default: "20"
       workers:
         description: "parallel workers for training"
         default: "4"
