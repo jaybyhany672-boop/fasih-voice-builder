@@ -112,7 +112,7 @@ jobs:
       - name: Python dependencies
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet --upgrade pip setuptools wheel cython
+          python3 -m pip install --quiet --upgrade pip wheel cython "setuptools<81"
           python3 -m pip install numpy scipy scikit-learn numba pyworld pysptk soundfile soxr
           python3 -c "import numpy, scipy, sklearn, numba, pyworld, pysptk, soundfile, soxr; print('deps ok:', numpy.__version__, numba.__version__, sklearn.__version__)"
 
