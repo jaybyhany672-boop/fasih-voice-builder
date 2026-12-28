@@ -4,17 +4,20 @@ name: build-fasih-voice
 # PlanetBlindTech/Fasih-Android, then trains one premium (concatenative) Fasih voice
 # from a corpus, prunes it, packs it, and uploads the result as an artifact.
 # Standard free GitHub-hosted runner only; nothing here spends money.
+#
+# mode=check only downloads and validates a corpus (no engine build, no training).
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "smoke = tiny espeak-ng corpus (chain test only); corpus = train from a real corpus"
+        description: "check = download and validate a corpus only; smoke = tiny espeak-ng corpus; corpus = train from a real corpus"
         type: choice
         options:
+          - check
           - smoke
           - corpus
-        default: smoke
+        default: check
       voice_name:
         description: "Voice name (ASCII, no spaces) - becomes the voice folder name"
         default: Marco
@@ -25,7 +28,10 @@ on:
         description: "male or female"
         default: male
       corpus_url:
-        description: "corpus archive URL (.zip/.tar.gz/.tar.zst with metadata.csv + wavs/). Required when mode=corpus"
+        description: "corpus archive URL(s). Several parts: separate with commas, in order (they are concatenated). Needed for check and corpus"
+        default: ""
+      corpus_sha256:
+        description: "optional: sha256 of the whole archive, checked after the parts are joined"
         default: ""
       fasih_ref:
         description: "Fasih-Android branch or tag to build"
@@ -51,7 +57,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 360
     steps:
       - name: Free disk space
         run: |
@@ -66,6 +72,7 @@ jobs:
           python-version: '3.12'
 
       - name: CMake 3.x (the RHVoice tree does not configure under CMake 4)
+        if: inputs.mode != 'check'
         run: |
           set -euo pipefail
           cmake --version | head -1 || true
@@ -77,6 +84,7 @@ jobs:
           cmake --version | head -1
 
       - name: Clone Fasih-Android
+        if: inputs.mode != 'check'
         run: |
           set -euo pipefail
           git clone --quiet --depth 1 --branch "${{ inputs.fasih_ref }}" \
@@ -84,6 +92,7 @@ jobs:
           git -C "$WORK/fasih" log -1 --format='Fasih commit: %H %ci %s'
 
       - name: Build engine (RHVoice + unit backend)
+        if: inputs.mode != 'check'
         run: |
           set -euo pipefail
           cd "$WORK/fasih"
@@ -94,6 +103,7 @@ jobs:
           echo "engine build: ${secs}s"
 
       - name: Verify engine tools
+        if: inputs.mode != 'check'
         run: |
           set -euo pipefail
           B="$WORK/fasih/native/fasih-engine"
@@ -113,42 +123,24 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install --quiet --upgrade pip wheel cython "setuptools<81"
-          python3 -m pip install numpy scipy scikit-learn numba pyworld pysptk soundfile soxr
-          python3 -c "import numpy, scipy, sklearn, numba, pyworld, pysptk, soundfile, soxr; print('deps ok:', numpy.__version__, numba.__version__, sklearn.__version__)"
+          if [ "${{ inputs.mode }}" = "check" ]; then
+            python3 -m pip install --quiet numpy soundfile
+          else
+            python3 -m pip install numpy scipy scikit-learn numba pyworld pysptk soundfile soxr
+          fi
+          python3 -c "import numpy, soundfile; print('deps ok:', numpy.__version__)"
 
       - name: Prepare corpus
         env:
           MODE: ${{ inputs.mode }}
           CORPUS_URL: ${{ inputs.corpus_url }}
+          CORPUS_SHA: ${{ inputs.corpus_sha256 }}
           CLIPS: ${{ inputs.smoke_clips }}
         run: |
           set -euo pipefail
           C="$WORK/corpus"
           rm -rf "$C"; mkdir -p "$C/wavs"
-          if [ "$MODE" = "corpus" ]; then
-            if [ -z "$CORPUS_URL" ]; then echo "corpus_url is required when mode=corpus"; exit 1; fi
-            T=$(mktemp -d)
-            echo "downloading corpus: ${CORPUS_URL%%\?*}"
-            curl -fL --retry 3 --retry-delay 5 -o "$T/corpus.bin" "$CORPUS_URL"
-            ls -l "$T/corpus.bin"
-            case "$CORPUS_URL" in
-              *.zip) unzip -q -o "$T/corpus.bin" -d "$C" ;;
-              *.tar.zst) tar --use-compress-program=unzstd -xf "$T/corpus.bin" -C "$C" ;;
-              *.tar.gz|*.tgz) tar -xzf "$T/corpus.bin" -C "$C" ;;
-              *.tar) tar -xf "$T/corpus.bin" -C "$C" ;;
-              *) echo "unknown archive extension in corpus_url"; exit 1 ;;
-            esac
-            rm -rf "$T"
-            if [ ! -f "$C/metadata.csv" ]; then
-              sub=$(find "$C" -maxdepth 2 -name metadata.csv -printf '%h\n' | head -n 1)
-              if [ -n "$sub" ] && [ "$sub" != "$C" ]; then
-                echo "corpus root: $sub"
-                shopt -s dotglob; mv "$sub"/* "$C"/; shopt -u dotglob
-              fi
-            fi
-            [ -f "$C/metadata.csv" ] || { echo "no metadata.csv in the archive"; exit 1; }
-            [ -d "$C/wavs" ] || { echo "no wavs/ in the archive"; exit 1; }
-          else
+          if [ "$MODE" = "smoke" ]; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq espeak-ng
             i=0
@@ -168,12 +160,101 @@ jobs:
               printf '%s|%s\n' "$id" "$s" >> "$C/metadata.csv"
               i=$((i + 1))
             done
+          else
+            if [ -z "$CORPUS_URL" ]; then echo "corpus_url is required for mode=$MODE"; exit 1; fi
+            T=$(mktemp -d)
+            n=0
+            IFS=',' read -ra PARTS <<< "$CORPUS_URL"
+            for u in "${PARTS[@]}"; do
+              u="$(echo "$u" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+              [ -n "$u" ] || continue
+              n=$((n + 1))
+              out=$(printf '%s/part-%03d' "$T" "$n")
+              echo "part $n: ${u%%\?*}"
+              curl -fL --retry 3 --retry-delay 5 -o "$out" "$u"
+              ls -l "$out"
+            done
+            if [ "$n" -eq 0 ]; then echo "no URLs in corpus_url"; exit 1; fi
+            if [ "$n" -gt 1 ]; then cat "$T"/part-* > "$T/corpus.bin"; else mv "$T/part-001" "$T/corpus.bin"; fi
+            ls -l "$T/corpus.bin"
+            if [ -n "$CORPUS_SHA" ]; then
+              echo "$CORPUS_SHA  $T/corpus.bin" | sha256sum -c -
+            fi
+            if tar -tzf "$T/corpus.bin" >/dev/null 2>&1; then
+              tar -xzf "$T/corpus.bin" -C "$C"
+            elif tar --use-compress-program=unzstd -tf "$T/corpus.bin" >/dev/null 2>&1; then
+              tar --use-compress-program=unzstd -xf "$T/corpus.bin" -C "$C"
+            elif unzip -tq "$T/corpus.bin" >/dev/null 2>&1; then
+              unzip -q -o "$T/corpus.bin" -d "$C"
+            elif tar -tf "$T/corpus.bin" >/dev/null 2>&1; then
+              tar -xf "$T/corpus.bin" -C "$C"
+            else
+              echo "unrecognised archive (not tar.gz, tar.zst, zip or tar)"; exit 1
+            fi
+            rm -rf "$T"
+            if [ ! -f "$C/metadata.csv" ]; then
+              sub=$(find "$C" -maxdepth 3 -name metadata.csv -printf '%h\n' | head -n 1)
+              if [ -n "$sub" ] && [ "$sub" != "$C" ]; then
+                echo "corpus root: $sub"
+                shopt -s dotglob; mv "$sub"/* "$C"/; shopt -u dotglob
+              fi
+            fi
           fi
-          wc -l "$C/metadata.csv"
-          ls "$C/wavs" | wc -l
           du -sh "$C"
+          ls "$C" | head
+
+      - name: Validate corpus
+        run: |
+          set -euo pipefail
+          python3 - "$WORK/corpus" <<'PY'
+          import os, sys, collections
+          import soundfile as sf
+          C = sys.argv[1]
+          meta = os.path.join(C, "metadata.csv")
+          if not os.path.isfile(meta):
+              sys.exit("no metadata.csv at the corpus root")
+          rows = [l.rstrip("\n").split("|", 1) for l in open(meta, encoding="utf-8") if "|" in l]
+          ids = [r[0].strip() for r in rows]
+          texts = {r[0].strip(): r[1].strip() for r in rows}
+          wdir = os.path.join(C, "wavs")
+          if not os.path.isdir(wdir):
+              sys.exit("no wavs/ folder at the corpus root")
+          wavs = sorted(f[:-4] for f in os.listdir(wdir) if f.lower().endswith(".wav"))
+          idset, wset = set(ids), set(wavs)
+          missing = [i for i in ids if i not in wset]
+          extra = [w for w in wavs if w not in idset]
+          total = 0.0
+          rates, formats, chans = collections.Counter(), collections.Counter(), collections.Counter()
+          empty = []
+          for w in wavs:
+              p = os.path.join(wdir, w + ".wav")
+              i = sf.info(p)
+              total += i.frames / i.samplerate
+              rates[i.samplerate] += 1
+              formats[i.format] += 1
+              chans[i.channels] += 1
+              if i.frames == 0:
+                  empty.append(w)
+          bytes_total = sum(os.path.getsize(os.path.join(wdir, w + ".wav")) for w in wavs)
+          print("metadata lines:", len(ids))
+          print("wav files:", len(wavs))
+          print("audio total: %.2f hours" % (total / 3600))
+          print("bytes: %.1f MB (%.0f KB per clip)" % (bytes_total / 1e6, bytes_total / max(len(wavs), 1) / 1e3))
+          print("sample rates:", dict(rates))
+          print("formats:", dict(formats))
+          print("channels:", dict(chans))
+          print("empty files:", len(empty), empty[:5])
+          print("ids without a wav:", len(missing), missing[:10])
+          print("wavs without a metadata line:", len(extra), extra[:10])
+          bad = [i for i in ids if not texts[i]]
+          print("metadata lines with empty text:", len(bad), bad[:5])
+          if missing or extra or empty or not wavs:
+              sys.exit("corpus does not match its metadata")
+          PY
+          du -sh "$WORK/corpus"
 
       - name: Train premium voice
+        if: inputs.mode == 'corpus'
         env:
           NAME: ${{ inputs.voice_name }}
           LANG: ${{ inputs.language }}
@@ -191,12 +272,14 @@ jobs:
           du -sh "$WORK/voice-work/voice/$NAME"
 
       - name: Prune voice
+        if: inputs.mode == 'corpus'
         run: |
           set -euo pipefail
           cd "$WORK/fasih"
           bash native/fasih-engine/unit/prune_voice.sh "$WORK/voice-work" "${{ inputs.voice_name }}"
 
       - name: Build voice pack
+        if: inputs.mode == 'corpus'
         env:
           NAME: ${{ inputs.voice_name }}
         run: |
@@ -210,6 +293,7 @@ jobs:
           ls -l "$WORK/packs"
 
       - name: Upload voice artifact
+        if: inputs.mode == 'corpus'
         uses: actions/upload-artifact@v4
         with:
           name: fasih-voice-${{ inputs.voice_name }}
