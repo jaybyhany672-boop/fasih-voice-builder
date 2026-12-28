@@ -357,14 +357,28 @@ jobs:
             python3 native/fasih-engine/tools/make_packs.py 1.0 "$WORK/packs"
           ls -l "$WORK/packs"
 
+      - name: Collect deliverables
+        if: inputs.mode != 'check'
+        run: |
+          set -euo pipefail
+          V="$WORK/voice-work/voice/${{ inputs.voice_name }}"
+          D="$WORK/deliverables"
+          rm -rf "$D"; mkdir -p "$D/voice"
+          # the pack is what installs; the voice folder is kept without the .unpruned
+          # rebuild copies and the uncompressed audio.pcm
+          for f in voice.info voice.params units.bin audio.opa mel.bin marks.bin models.bin \
+                   phonesim.txt layout.txt phones.txt context.txt weights.txt eq.txt; do
+            if [ -f "$V/$f" ]; then cp "$V/$f" "$D/voice/"; fi
+          done
+          cp -r "$WORK/packs" "$D/packs"
+          du -sh "$D" "$D"/*
+
       - name: Upload voice artifact
         if: inputs.mode != 'check'
         uses: actions/upload-artifact@v4
         with:
           name: fasih-voice-${{ inputs.voice_name }}
-          path: |
-            /mnt/work/voice-work/voice/${{ inputs.voice_name }}
-            /mnt/work/packs
+          path: /mnt/work/deliverables
           if-no-files-found: error
           retention-days: 30
 
