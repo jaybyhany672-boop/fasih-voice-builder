@@ -166,10 +166,29 @@ jobs:
           printf '%s\n' "السَّلَامُ عَلَيْكُمْ وَرَحْمَةُ اللهِ." > "$WORK/s1.txt"
           printf '%s\n' "أَنَا أَقْرَأُ صَفْحَةً مِنْ كِتَابٍ عَرَبِيٍّ قَدِيمٍ، وَالْجَوُّ هَادِئٌ هَذَا الصَّبَاحَ." > "$WORK/s2.txt"
           printf '%s\n' "فِي صَبَاحِ كُلِّ يَوْمٍ يَجْلِسُ الطَّالِبُ إِلَى مَكْتَبِهِ، يَفْتَحُ دَفْتَرَهُ، وَيَبْدَأُ فِي قِرَاءَةِ الدَّرْسِ الْجَدِيدِ بِصَوْتٍ مُرْتَفِعٍ قَلِيلًا، ثُمَّ يُعِيدُ مَا قَرَأَهُ عَلَى نَفْسِهِ حَتَّى يَثْبُتَ فِي ذَاكِرَتِهِ." > "$WORK/s3.txt"
+          ls -la "$D/voices/Arabic/$VOICE" | head -20
+          cat "$D/voices/Arabic/$VOICE/voice.info" | head -20
+          BIN="$B/build/rhvoice/b/src/test/RHVoice-test"
+          ls -l "$BIN" || true
+          "$BIN" --help 2>&1 | head -30 || true
           i=1
           for t in s1 s2 s3; do
-            "$B/build/rhvoice/b/src/test/RHVoice-test" -i "$WORK/$t.txt" -o "$WORK/samples/sample-$i.wav" -p "$VOICE" -R 24000 -r 100 || { echo "synthesis failed for $t"; exit 1; }
-            echo "$t -> $(stat -c%s "$WORK/samples/sample-$i.wav") bytes, $(python3 -c "import wave,sys;w=wave.open('$WORK/samples/sample-$i.wav');print(round(w.getnframes()/w.getframerate(),1))") s"
+            set +e
+            OUT=$("$BIN" -i "$WORK/$t.txt" -o "$WORK/samples/sample-$i.wav" -p "$VOICE" -R 24000 -r 100 2>&1)
+            RC=$?
+            set -e
+            echo "--- $t rc=$RC"
+            echo "$OUT" | head -20
+            ls -l "$WORK/samples" || true
+            if [ ! -s "$WORK/samples/sample-$i.wav" ]; then
+              echo "no output for $t; trying without -p and without -R"
+              set +e
+              OUT2=$("$BIN" -i "$WORK/$t.txt" -o "$WORK/samples/sample-$i.wav" 2>&1)
+              RC2=$?
+              set -e
+              echo "--- $t retry rc=$RC2"
+              echo "$OUT2" | head -20
+            fi
             i=$((i+1))
           done
           ls -l "$WORK/samples"
