@@ -160,10 +160,26 @@ jobs:
           showproc 'C'
           "=== UI Automation probe on the app window ==="
           try {
-            $uia = 'using System; using System.Windows.Automation; public class UiaProbe { public static string Dump(int pid) { var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid); var root = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond); if (root == null) return "no automation element for pid " + pid; var sb = new System.Text.StringBuilder(); sb.AppendLine("window name=" + root.Current.Name + " class=" + root.Current.ClassName); var walker = TreeWalker.ControlViewWalker; var child = walker.GetFirstChild(root); int n = 0; while (child != null && n < 25) { sb.AppendLine("  " + child.Current.ControlType.ProgrammaticName + " name=" + child.Current.Name + " id=" + child.Current.AutomationId); child = walker.GetNextSibling(child); n++; } return sb.ToString(); } }'
-            Add-Type -TypeDefinition $uia -ReferencedAssemblies UIAutomationClient,UIAutomationTypes
+            $cs2 = 'using System; using System.Text; using System.Windows.Automation; public class UiaDeep { public static string Dump(int pid) { var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid); var win = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond); if (win == null) return "no window for pid " + pid; var sb = new StringBuilder(); sb.AppendLine("window=" + win.Current.Name + " class=" + win.Current.ClassName + " enabled=" + win.Current.IsEnabled + " offscreen=" + win.Current.IsOffscreen); var all = win.FindAll(TreeScope.Descendants, Condition.TrueCondition); sb.AppendLine("descendants=" + all.Count); int n = 0; foreach (AutomationElement e in all) { if (n >= 50) break; string val = ""; try { object vp; if (e.TryGetCurrentPattern(ValuePattern.Pattern, out vp)) { val = " value=" + ((ValuePattern)vp).Current.Value; } } catch { } sb.AppendLine(n + " " + e.Current.ControlType.ProgrammaticName + " name=" + e.Current.Name + " id=" + e.Current.AutomationId + " enabled=" + e.Current.IsEnabled + " offscreen=" + e.Current.IsOffscreen + val); n++; } return sb.ToString(); } }'
+            Add-Type -TypeDefinition $cs2 -ReferencedAssemblies UIAutomationClient,UIAutomationTypes
             $procs = Get-Process -Name 'Tech-Freedom' -ErrorAction SilentlyContinue
-            if ($procs) { foreach ($pr2 in $procs) { "--- uia pid " + $pr2.Id + " ---"; [UiaProbe]::Dump($pr2.Id) } } else { 'no process to inspect' }
+            foreach ($pr2 in $procs) {
+              "--- uia pid " + $pr2.Id + " (initial screen) ---"
+              try { [UiaDeep]::Dump($pr2.Id) } catch { "dump FAIL: " + $_.Exception.Message }
+            }
+            $target = $procs | Select-Object -First 1
+            if ($target) {
+              "=== try Ctrl+L (login shortcut) on pid " + $target.Id + " ==="
+              try {
+                Add-Type -AssemblyName Microsoft.VisualBasic, System.Windows.Forms
+                [Microsoft.VisualBasic.Interaction]::AppActivate($target.Id) | Out-Null
+                Start-Sleep -Seconds 2
+                [System.Windows.Forms.SendKeys]::SendWait('^l')
+                Start-Sleep -Seconds 3
+                "--- uia after ctrl+l ---"
+                [UiaDeep]::Dump($target.Id)
+              } catch { "ctrl+l FAIL: " + $_.Exception.Message }
+            }
           } catch { "UIA probe FAIL: " + $_.Exception.Message }
           Stop-Transcript | Out-Null
 
