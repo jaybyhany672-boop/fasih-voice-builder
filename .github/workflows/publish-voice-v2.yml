@@ -1,0 +1,51 @@
+name: publish-voice-v2
+
+# Builds voice-pack-v2 from the published voice-pack-v1 pack.
+# The only changes are inside the pack (units.bin + weights.txt): the aligner's spurious final
+# vowel is removed and the real final phone is marked as followed by a pause, so the engine
+# appends the recording's own release at the end of a word instead of cutting the last letter.
+# No engine code, no retraining, no new APK, and the pack stays inside the v1 size.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "release tag to publish the fixed pack to"
+        default: "voice-pack-v2"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: numpy
+        run: python3 -m pip install --quiet numpy
+
+      - name: Build the fixed pack
+        run: python3 tools/patch_pack_v2.py
+
+      - name: Publish to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          PACK="Fasih-voice-Marco-v2.zip"
+          ls -l "$PACK"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Fasih voice pack v2 (Marco)" \
+              --notes "Fixed pronunciation: the last letter of a word is no longer cut. Same voice, same training data, no retraining; only the unit table and the cost weights inside the pack changed." --latest=false
+          fi
+          gh release upload "$TAG" "$PACK" --clobber
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"'
