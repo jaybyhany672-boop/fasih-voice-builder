@@ -130,18 +130,8 @@ jobs:
           Show-Proc 'A'
           "=== attempt B: IApplicationActivationManager ==="
           try {
-            Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IApplicationActivationManager {
-  int ActivateApplication(string appUserModelId, string arguments, uint options, out uint processId);
-  int ActivateForFile(string appUserModelId, IntPtr itemArray, string verb, out uint processId);
-  int ActivateForProtocol(string appUserModelId, IntPtr itemArray, out uint processId);
-}
-[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
-public class ApplicationActivationManager { }
-'@
+            $cs = 'using System; using System.Runtime.InteropServices; [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IApplicationActivationManager { int ActivateApplication(string a, string b, uint c, out uint d); int ActivateForFile(string a, IntPtr b, string c, out uint d); int ActivateForProtocol(string a, IntPtr b, out uint d); } [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] public class ApplicationActivationManager { }'
+            Add-Type -TypeDefinition $cs
             $aam = New-Object ApplicationActivationManager
             $iaam = [IApplicationActivationManager]$aam
             $procId = 0
