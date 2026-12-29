@@ -184,6 +184,7 @@ jobs:
           retention-days: 30
 
       - name: Python dependencies
+        if: inputs.mode != 'sample' && inputs.mode != 'publish'
         run: |
           set -euo pipefail
           python3 -m pip install --quiet --upgrade pip wheel cython "setuptools<81"
@@ -195,6 +196,7 @@ jobs:
           python3 -c "import numpy, soundfile; print('deps ok:', numpy.__version__)"
 
       - name: Prepare corpus
+        if: inputs.mode != 'sample' && inputs.mode != 'publish'
         env:
           MODE: ${{ inputs.mode }}
           CORPUS_URL: ${{ inputs.corpus_url }}
@@ -444,7 +446,7 @@ jobs:
           retention-days: 30
 
       - name: Publish the pack and the sample clips
-        if: inputs.mode == 'publish'
+        if: always() && inputs.mode == 'publish'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag }}
