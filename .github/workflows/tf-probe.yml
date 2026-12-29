@@ -3,9 +3,11 @@ name: tf-probe
 # One-off feasibility probe (diagnostic only).
 # Question: can Tech-Freedom (Microsoft Store MSIX, full-trust WinUI 3 desktop
 # app, publisher V.I. Developers, product id 9NGFSF4HP1SK) be downloaded,
-# installed and launched on a hosted windows-latest runner?
-# Prints everything to the job log; uploads nothing; no credentials are used;
-# does not touch build-voice.yml, the releases, or any other workflow.
+# installed and launched on a hosted windows-latest runner, and can its login
+# screen be driven without a human?
+# Prints everything to the job log and the job summary; uploads no artifact;
+# uses no credentials; does not touch build-voice.yml, the releases, or any
+# other workflow.
 
 on:
   workflow_dispatch:
@@ -27,39 +29,41 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          function H($t) { "`n=== $t ===" }
-          H 'os'
+          Start-Transcript -Path (Join-Path $env:RUNNER_TEMP 't1.txt') -Force | Out-Null
+          function hdr($t) { "`n=== $t ===" }
+          hdr 'os'
           try { (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List | Out-String).Trim() } catch { "ERR $_" }
           "psversion=" + $PSVersionTable.PSVersion.ToString()
-          H 'user-and-session'
+          hdr 'user-and-session'
           "whoami=" + (whoami)
           try { "admin=" + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { "ERR $_" }
           "userinteractive=" + [Environment]::UserInteractive
           "mypid_session=" + (Get-Process -Id $PID).SessionId
-          H 'sessions'
+          hdr 'sessions'
           try { (qwinsta 2>&1 | Out-String).Trim() } catch { "ERR $_" }
           try { (query user 2>&1 | Out-String).Trim() } catch { "ERR $_" }
           try { (Get-Process explorer,dwm,winlogon,csrss -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,SessionId | Sort-Object ProcessName | Format-Table -AutoSize | Out-String).Trim() } catch { "ERR $_" }
-          H 'store-and-winget'
+          hdr 'store-and-winget'
           try { (Get-AppxPackage -Name Microsoft.WindowsStore -ErrorAction SilentlyContinue | Select-Object Name,Version,PackageFullName | Format-List | Out-String).Trim() } catch { "ERR $_" }
           try { (Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | Select-Object Name,Version | Format-List | Out-String).Trim() } catch { "ERR $_" }
           try { "winget=" + ((Get-Command winget -ErrorAction SilentlyContinue).Source) } catch { "ERR $_" }
-          try { (winget --version 2>&1 | Out-String).Trim() } catch { "ERR winget: $_" }
-          H 'appmodel-policy'
+          hdr 'appmodel-policy'
           try { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue | Format-List | Out-String).Trim() } catch { "ERR $_" }
           try { (Get-Command Add-AppxPackage -ErrorAction SilentlyContinue | Select-Object Name,Version,Source | Format-List | Out-String).Trim() } catch { "ERR $_" }
-          H 'python'
+          hdr 'python'
           try { (python --version 2>&1 | Out-String).Trim() } catch { "ERR $_" }
-          H 'disk'
+          hdr 'disk'
           try { (Get-PSDrive C | Select-Object Used,Free | Format-List | Out-String).Trim() } catch { "ERR $_" }
-          H 'network'
+          hdr 'network'
           try { "storeedgefd=" + (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://storeedgefd.dsx.mp.microsoft.com/v9.0/packageManifests/9NGFSF4HP1SK?Market=US&Locale=en-US&DevicePlatform=Windows.Desktop').StatusCode } catch { "ERR storeedgefd: $_" }
+          Stop-Transcript | Out-Null
 
       - name: 2 - download store packages
         continue-on-error: true
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+          Start-Transcript -Path (Join-Path $env:RUNNER_TEMP 't2.txt') -Force | Out-Null
           $script = Join-Path $env:RUNNER_TEMP 'ms_store_download.py'
           $pkgs = Join-Path $env:RUNNER_TEMP 'pkgs'
           New-Item -ItemType Directory -Force $pkgs | Out-Null
@@ -68,19 +72,20 @@ jobs:
             Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 $raw -OutFile $script
             $h = (Get-FileHash $script -Algorithm SHA256).Hash.ToLower()
             "downloader_sha256=$h"
-            "downloader_sha256_expected=ad70f13081c0be91c1d0c52b3d125f4074b2fb7f123d04154f74e754dd122149"
-            if ($h -ne 'ad70f13081c0be91c1d0c52b3d125f4074b2fb7f123d04154f74e754dd122149') { "WARN hash mismatch - refusing to run"; exit 0 }
-          } catch { "ERR fetch: $_"; exit 0 }
+            "expected_sha256=ad70f13081c0be91c1d0c52b3d125f4074b2fb7f123d04154f74e754dd122149"
+            if ($h -ne 'ad70f13081c0be91c1d0c52b3d125f4074b2fb7f123d04154f74e754dd122149') { "WARN hash mismatch - refusing to run"; Stop-Transcript | Out-Null; exit 0 }
+          } catch { "ERR fetch: $_"; Stop-Transcript | Out-Null; exit 0 }
           try { (python $script 9NGFSF4HP1SK --download $pkgs --all-packages 2>&1 | Out-String) } catch { "ERR python: $_" }
           "`n--- files ---"
           try { (Get-ChildItem $pkgs | Select-Object Name,Length | Format-Table -AutoSize | Out-String).Trim() } catch { "ERR $_" }
-          "PKGS=$pkgs" | Out-File -FilePath (Join-Path $env:RUNNER_TEMP 'pkgsdir.txt') -Encoding utf8
+          Stop-Transcript | Out-Null
 
       - name: 3 - install packages
         continue-on-error: true
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+          Start-Transcript -Path (Join-Path $env:RUNNER_TEMP 't3.txt') -Force | Out-Null
           $pkgs = Join-Path $env:RUNNER_TEMP 'pkgs'
           "=== enable sideloading policy ==="
           reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowAllTrustedApps /d 1 2>&1 | Out-String
@@ -105,29 +110,29 @@ jobs:
           } else { 'bundle file missing' }
           "=== installed ==="
           (Get-AppxPackage -Name 'V.I.Developers*' -ErrorAction SilentlyContinue | Select-Object Name,PackageFullName,PackageFamilyName,InstallLocation,Status | Format-List | Out-String).Trim()
-          "=== provisioning check ==="
-          try { (Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -like '*Tech-Freedom*' } | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          Stop-Transcript | Out-Null
 
       - name: 4 - launch attempts
         continue-on-error: true
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
+          Start-Transcript -Path (Join-Path $env:RUNNER_TEMP 't4.txt') -Force | Out-Null
           $p = Get-AppxPackage -Name 'V.I.Developers*' -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $p) { 'APP NOT INSTALLED - stopping launch stage'; exit 0 }
+          if (-not $p) { 'APP NOT INSTALLED - stopping launch stage'; Stop-Transcript | Out-Null; exit 0 }
           $aumid = $p.PackageFamilyName + '!App'
           "aumid=$aumid"
           "install_location=" + $p.InstallLocation
-          function Show-Proc($label) {
+          function showproc($label) {
             "--- processes [$label] ---"
             $procs = Get-Process -Name 'Tech-Freedom' -ErrorAction SilentlyContinue
-            if ($procs) { ($procs | Select-Object Id,SessionId,Responding,MainWindowHandle,StartTime | Format-Table -AutoSize | Out-String).Trim() }
+            if ($procs) { ($procs | Select-Object Id,SessionId,Responding,MainWindowHandle,MainWindowTitle,StartTime | Format-Table -AutoSize | Out-String).Trim() }
             else { 'no Tech-Freedom process' }
           }
-          "=== attempt A: shell activation (Start-Process shell:AppsFolder) ==="
+          "=== attempt A: shell activation ==="
           try { Start-Process -FilePath ('shell:AppsFolder\' + $aumid) -ErrorAction Stop; 'shell activation issued' } catch { "shell activation FAIL: " + $_.Exception.Message }
-          Start-Sleep -Seconds 25
-          Show-Proc 'A'
+          Start-Sleep -Seconds 20
+          showproc 'A'
           "=== attempt B: IApplicationActivationManager ==="
           try {
             $cs = 'using System; using System.Runtime.InteropServices; [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IApplicationActivationManager { int ActivateApplication(string a, string b, uint c, out uint d); int ActivateForFile(string a, IntPtr b, string c, out uint d); int ActivateForProtocol(string a, IntPtr b, out uint d); } [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] public class ApplicationActivationManager { }'
@@ -138,8 +143,8 @@ jobs:
             $hr = $iaam.ActivateApplication($aumid, $null, 0, [ref]$procId)
             "ActivateApplication hr=$hr pid=$procId"
           } catch { "ActivateApplication FAIL: " + $_.Exception.Message }
-          Start-Sleep -Seconds 20
-          Show-Proc 'B'
+          Start-Sleep -Seconds 15
+          showproc 'B'
           "=== attempt C: run the packaged exe directly ==="
           $exe = Join-Path $p.InstallLocation 'Tech-Freedom.exe'
           "exe_exists=" + (Test-Path $exe)
@@ -147,35 +152,61 @@ jobs:
             try {
               $pr = Start-Process -FilePath $exe -PassThru -ErrorAction Stop
               "direct pid=" + $pr.Id
-              Start-Sleep -Seconds 20
+              Start-Sleep -Seconds 15
               if ($pr.HasExited) { "direct exited code=" + $pr.ExitCode } else { "direct still running session=" + $pr.SessionId + " hwnd=" + $pr.MainWindowHandle }
             } catch { "direct FAIL: " + $_.Exception.Message }
           }
           Start-Sleep -Seconds 5
-          Show-Proc 'C'
+          showproc 'C'
+          "=== UI Automation probe on the app window ==="
+          try {
+            $uia = 'using System; using System.Windows.Automation; public class UiaProbe { public static string Dump(int pid) { var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid); var root = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond); if (root == null) return "no automation element for pid " + pid; var sb = new System.Text.StringBuilder(); sb.AppendLine("window name=" + root.Current.Name + " class=" + root.Current.ClassName); var walker = TreeWalker.ControlViewWalker; var child = walker.GetFirstChild(root); int n = 0; while (child != null && n < 25) { sb.AppendLine("  " + child.Current.ControlType.ProgrammaticName + " name=" + child.Current.Name + " id=" + child.Current.AutomationId); child = walker.GetNextSibling(child); n++; } return sb.ToString(); } }'
+            Add-Type -TypeDefinition $uia -ReferencedAssemblies UIAutomationClient,UIAutomationTypes
+            $procs = Get-Process -Name 'Tech-Freedom' -ErrorAction SilentlyContinue
+            if ($procs) { foreach ($pr2 in $procs) { "--- uia pid " + $pr2.Id + " ---"; [UiaProbe]::Dump($pr2.Id) } } else { 'no process to inspect' }
+          } catch { "UIA probe FAIL: " + $_.Exception.Message }
+          Stop-Transcript | Out-Null
 
       - name: 5 - window and event log evidence
         continue-on-error: true
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          "=== windows visible to this session ==="
+          Start-Transcript -Path (Join-Path $env:RUNNER_TEMP 't5.txt') -Force | Out-Null
+          "=== windows with a title ==="
           try { (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object ProcessName,Id,SessionId,MainWindowTitle | Format-Table -AutoSize | Out-String).Trim() } catch { "ERR $_" }
-          "=== app crash / deployment events (last 15 min) ==="
+          "=== application log (last 20 min) ==="
           try {
-            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction Stop |
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-20)} -ErrorAction Stop |
               Select-Object -First 25 TimeCreated,ProviderName,Id,LevelDisplayName,Message |
               Format-List | Out-String
           } catch { "ERR eventlog: $_" }
-          "=== AppXDeployment operational log (last 15 min) ==="
+          "=== AppXDeployment operational log (last 20 min) ==="
           try {
-            Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-AppXDeploymentServer/Operational'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction Stop |
+            Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-AppXDeploymentServer/Operational'; StartTime=(Get-Date).AddMinutes(-20)} -ErrorAction Stop |
               Select-Object -First 20 TimeCreated,Id,LevelDisplayName,Message |
               Format-List | Out-String
           } catch { "ERR appxlog: $_" }
+          Stop-Transcript | Out-Null
 
       - name: 6 - summary
         if: always()
         shell: pwsh
         run: |
+          $out = @()
+          $out += '# tf-probe results'
+          $out += ''
+          $out += ('run: ' + $env:GITHUB_RUN_ID + '  sha: ' + $env:GITHUB_SHA)
+          foreach ($f in @('t1.txt','t2.txt','t3.txt','t4.txt','t5.txt')) {
+            $path = Join-Path $env:RUNNER_TEMP $f
+            $out += ''
+            $out += '## ' + $f
+            $out += '```'
+            if (Test-Path $path) { $out += (Get-Content $path -Raw) } else { $out += '(missing)' }
+            $out += '```'
+          }
+          $text = $out -join "`n"
+          "summary_chars=" + $text.Length
+          if ($text.Length -gt 900000) { $text = $text.Substring(0, 900000) }
+          $text | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           "PROBE DONE"
