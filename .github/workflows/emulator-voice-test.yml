@@ -44,33 +44,14 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            set +e
-            {
-            echo "=== devices ==="; adb devices
-            echo "=== install ==="; adb install -r -t Fasih.apk; echo "install exit=$?"
-            echo "=== packages ==="; adb shell pm list packages | grep -i fasih
-            echo "=== path ==="; adb shell pm path org.pbt.fasih
-            echo "=== launch ==="; adb shell monkey -p org.pbt.fasih -c android.intent.category.LAUNCHER 1
-            sleep 20
-            echo "=== focus ==="; adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp"
-            echo "=== ui ==="; adb shell uiautomator dump /sdcard/ui.xml; adb pull /sdcard/ui.xml ui.xml
-            echo "=== ui nodes ==="
-            tr '>' '>\n' < ui.xml | grep -oE 'text="[^"]+"|content-desc="[^"]+"|resource-id="[^"]+"' | sort -u | head -60
-            echo "=== data dir ==="; adb root; sleep 3; adb shell ls -la /data/data/org.pbt.fasih/files 2>&1
-            adb shell ls -la /data/data/org.pbt.fasih/files/data 2>&1
-            adb shell ls -la /data/data/org.pbt.fasih/files/data/voices 2>&1
-            echo "=== logcat ==="; adb logcat -d | grep -iE "fasih|rhvoice" | tail -40
-            echo "=== end ==="
-            } > probe.txt 2>&1
-            cat probe.txt
+          script: bash tools/probe.sh
 
       - name: Show the probe in the run summary
         if: always()
         run: |
           echo "## emulator probe" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          cat probe.txt 2>/dev/null | head -200 >> "$GITHUB_STEP_SUMMARY" || echo "no probe.txt" >> "$GITHUB_STEP_SUMMARY"
+          head -250 probe.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "no probe.txt" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
