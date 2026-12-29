@@ -181,6 +181,18 @@ jobs:
               } catch { "ctrl+l FAIL: " + $_.Exception.Message }
             }
           } catch { "UIA probe FAIL: " + $_.Exception.Message }
+          "=== click Sign in with email via UIA, then dump the form ==="
+          try {
+            $cs3 = 'using System; using System.Windows.Automation; public class UiaAct { public static string Click(int pid, string autoId) { var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid); var win = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond); if (win == null) return "no window"; var bc = new PropertyCondition(AutomationElement.AutomationIdProperty, autoId); var btn = win.FindFirst(TreeScope.Descendants, bc); if (btn == null) return "button " + autoId + " not found"; object pat; if (!btn.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) return "no invoke pattern on " + autoId; ((InvokePattern)pat).Invoke(); return "invoked " + autoId; } }'
+            Add-Type -TypeDefinition $cs3 -ReferencedAssemblies UIAutomationClient,UIAutomationTypes
+            $target = Get-Process -Name 'Tech-Freedom' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($target) {
+              [UiaAct]::Click($target.Id, 'WelcomeEmailSignInButton')
+              Start-Sleep -Seconds 4
+              "--- uia after clicking Sign in with email ---"
+              [UiaDeep]::Dump($target.Id)
+            } else { 'no process' }
+          } catch { "click FAIL: " + $_.Exception.Message }
           Stop-Transcript | Out-Null
 
       - name: 5 - window and event log evidence
