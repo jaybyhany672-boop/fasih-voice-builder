@@ -1,0 +1,191 @@
+name: tf-probe
+
+# One-off feasibility probe (diagnostic only).
+# Question: can Tech-Freedom (Microsoft Store MSIX, full-trust WinUI 3 desktop
+# app, publisher V.I. Developers, product id 9NGFSF4HP1SK) be downloaded,
+# installed and launched on a hosted windows-latest runner?
+# Prints everything to the job log; uploads nothing; no credentials are used;
+# does not touch build-voice.yml, the releases, or any other workflow.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tf-probe-single
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: 1 - environment probe
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function H($t) { "`n=== $t ===" }
+          H 'os'
+          try { (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          "psversion=" + $PSVersionTable.PSVersion.ToString()
+          H 'user-and-session'
+          "whoami=" + (whoami)
+          try { "admin=" + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { "ERR $_" }
+          "userinteractive=" + [Environment]::UserInteractive
+          "mypid_session=" + (Get-Process -Id $PID).SessionId
+          H 'sessions'
+          try { (qwinsta 2>&1 | Out-String).Trim() } catch { "ERR $_" }
+          try { (query user 2>&1 | Out-String).Trim() } catch { "ERR $_" }
+          try { (Get-Process explorer,dwm,winlogon,csrss -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,SessionId | Sort-Object ProcessName | Format-Table -AutoSize | Out-String).Trim() } catch { "ERR $_" }
+          H 'store-and-winget'
+          try { (Get-AppxPackage -Name Microsoft.WindowsStore -ErrorAction SilentlyContinue | Select-Object Name,Version,PackageFullName | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          try { (Get-AppxPackage -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | Select-Object Name,Version | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          try { "winget=" + ((Get-Command winget -ErrorAction SilentlyContinue).Source) } catch { "ERR $_" }
+          try { (winget --version 2>&1 | Out-String).Trim() } catch { "ERR winget: $_" }
+          H 'appmodel-policy'
+          try { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          try { (Get-Command Add-AppxPackage -ErrorAction SilentlyContinue | Select-Object Name,Version,Source | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          H 'python'
+          try { (python --version 2>&1 | Out-String).Trim() } catch { "ERR $_" }
+          H 'disk'
+          try { (Get-PSDrive C | Select-Object Used,Free | Format-List | Out-String).Trim() } catch { "ERR $_" }
+          H 'network'
+          try { "storeedgefd=" + (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 'https://storeedgefd.dsx.mp.microsoft.com/v9.0/packageManifests/9NGFSF4HP1SK?Market=US&Locale=en-US&DevicePlatform=Windows.Desktop').StatusCode } catch { "ERR storeedgefd: $_" }
+
+      - name: 2 - download store packages
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $script = Join-Path $env:RUNNER_TEMP 'ms_store_download.py'
+          $pkgs = Join-Path $env:RUNNER_TEMP 'pkgs'
+          New-Item -ItemType Directory -Force $pkgs | Out-Null
+          $raw = 'https://raw.githubusercontent.com/Dj0ulo/ms-store-download/d777aee076561589edfddfd2eaf77429c3a4874c/ms_store_download.py'
+          try {
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 $raw -OutFile $script
+            $h = (Get-FileHash $script -Algorithm SHA256).Hash.ToLower()
+            "downloader_sha256=$h"
+            "downloader_sha256_expected=ad70f13081c0be91c1d0c52b3d125f4074b2fb7f123d04154f74e754dd122149"
+            if ($h -ne 'ad70f13081c0be91c1d0c52b3d125f4074b2fb7f123d04154f74e754dd122149') { "WARN hash mismatch - refusing to run"; exit 0 }
+          } catch { "ERR fetch: $_"; exit 0 }
+          try { (python $script 9NGFSF4HP1SK --download $pkgs --all-packages 2>&1 | Out-String) } catch { "ERR python: $_" }
+          "`n--- files ---"
+          try { (Get-ChildItem $pkgs | Select-Object Name,Length | Format-Table -AutoSize | Out-String).Trim() } catch { "ERR $_" }
+          "PKGS=$pkgs" | Out-File -FilePath (Join-Path $env:RUNNER_TEMP 'pkgsdir.txt') -Encoding utf8
+
+      - name: 3 - install packages
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $pkgs = Join-Path $env:RUNNER_TEMP 'pkgs'
+          "=== enable sideloading policy ==="
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowAllTrustedApps /d 1 2>&1 | Out-String
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 1 2>&1 | Out-String
+          (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' | Format-List | Out-String).Trim()
+          try { Restart-Service AppXSvc -Force -ErrorAction Stop; 'AppXSvc restarted' } catch { "ERR AppXSvc restart: $_" }
+          Start-Sleep -Seconds 5
+          "=== dependency: VCLibs UWPDesktop x64 ==="
+          $vc = Get-ChildItem $pkgs -Filter 'Microsoft.VCLibs.140.00.UWPDesktop_*_x64.appx' | Select-Object -First 1
+          if ($vc) {
+            try { Add-AppxPackage -Path $vc.FullName -ErrorAction Stop; 'VCLibs OK' } catch { "VCLibs FAIL: " + $_.Exception.Message }
+          } else { 'VCLibs file missing' }
+          "=== main bundle ==="
+          $bundle = Get-ChildItem $pkgs -Filter '*.msixbundle' | Select-Object -First 1
+          if ($bundle) {
+            "bundle=" + $bundle.Name
+            try { Add-AppxPackage -Path $bundle.FullName -ErrorAction Stop; 'bundle OK' } catch { "bundle FAIL: " + $_.Exception.Message }
+            if (-not (Get-AppxPackage -Name 'V.I.Developers*' -ErrorAction SilentlyContinue)) {
+              "retry with -ForceApplicationShutdown"
+              try { Add-AppxPackage -Path $bundle.FullName -ForceApplicationShutdown -ErrorAction Stop; 'bundle OK on retry' } catch { "bundle FAIL on retry: " + $_.Exception.Message }
+            }
+          } else { 'bundle file missing' }
+          "=== installed ==="
+          (Get-AppxPackage -Name 'V.I.Developers*' -ErrorAction SilentlyContinue | Select-Object Name,PackageFullName,PackageFamilyName,InstallLocation,Status | Format-List | Out-String).Trim()
+          "=== provisioning check ==="
+          try { (Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -like '*Tech-Freedom*' } | Format-List | Out-String).Trim() } catch { "ERR $_" }
+
+      - name: 4 - launch attempts
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $p = Get-AppxPackage -Name 'V.I.Developers*' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $p) { 'APP NOT INSTALLED - stopping launch stage'; exit 0 }
+          $aumid = $p.PackageFamilyName + '!App'
+          "aumid=$aumid"
+          "install_location=" + $p.InstallLocation
+          function Show-Proc($label) {
+            "--- processes [$label] ---"
+            $procs = Get-Process -Name 'Tech-Freedom' -ErrorAction SilentlyContinue
+            if ($procs) { ($procs | Select-Object Id,SessionId,Responding,MainWindowHandle,StartTime | Format-Table -AutoSize | Out-String).Trim() }
+            else { 'no Tech-Freedom process' }
+          }
+          "=== attempt A: shell activation (Start-Process shell:AppsFolder) ==="
+          try { Start-Process -FilePath ('shell:AppsFolder\' + $aumid) -ErrorAction Stop; 'shell activation issued' } catch { "shell activation FAIL: " + $_.Exception.Message }
+          Start-Sleep -Seconds 25
+          Show-Proc 'A'
+          "=== attempt B: IApplicationActivationManager ==="
+          try {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IApplicationActivationManager {
+  int ActivateApplication(string appUserModelId, string arguments, uint options, out uint processId);
+  int ActivateForFile(string appUserModelId, IntPtr itemArray, string verb, out uint processId);
+  int ActivateForProtocol(string appUserModelId, IntPtr itemArray, out uint processId);
+}
+[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+public class ApplicationActivationManager { }
+'@
+            $aam = New-Object ApplicationActivationManager
+            $iaam = [IApplicationActivationManager]$aam
+            $procId = 0
+            $hr = $iaam.ActivateApplication($aumid, $null, 0, [ref]$procId)
+            "ActivateApplication hr=$hr pid=$procId"
+          } catch { "ActivateApplication FAIL: " + $_.Exception.Message }
+          Start-Sleep -Seconds 20
+          Show-Proc 'B'
+          "=== attempt C: run the packaged exe directly ==="
+          $exe = Join-Path $p.InstallLocation 'Tech-Freedom.exe'
+          "exe_exists=" + (Test-Path $exe)
+          if (Test-Path $exe) {
+            try {
+              $pr = Start-Process -FilePath $exe -PassThru -ErrorAction Stop
+              "direct pid=" + $pr.Id
+              Start-Sleep -Seconds 20
+              if ($pr.HasExited) { "direct exited code=" + $pr.ExitCode } else { "direct still running session=" + $pr.SessionId + " hwnd=" + $pr.MainWindowHandle }
+            } catch { "direct FAIL: " + $_.Exception.Message }
+          }
+          Start-Sleep -Seconds 5
+          Show-Proc 'C'
+
+      - name: 5 - window and event log evidence
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          "=== windows visible to this session ==="
+          try { (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object ProcessName,Id,SessionId,MainWindowTitle | Format-Table -AutoSize | Out-String).Trim() } catch { "ERR $_" }
+          "=== app crash / deployment events (last 15 min) ==="
+          try {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction Stop |
+              Select-Object -First 25 TimeCreated,ProviderName,Id,LevelDisplayName,Message |
+              Format-List | Out-String
+          } catch { "ERR eventlog: $_" }
+          "=== AppXDeployment operational log (last 15 min) ==="
+          try {
+            Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-AppXDeploymentServer/Operational'; StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction Stop |
+              Select-Object -First 20 TimeCreated,Id,LevelDisplayName,Message |
+              Format-List | Out-String
+          } catch { "ERR appxlog: $_" }
+
+      - name: 6 - summary
+        if: always()
+        shell: pwsh
+        run: |
+          "PROBE DONE"
