@@ -1,50 +1,71 @@
 #!/usr/bin/env bash
-# Emulator probe: install the published Fasih app, launch it, and dump what it looks like from adb.
-# Everything goes to probe.txt (read back in the run summary) so a failure is still readable.
+# Emulator probe 2: install the app, put the v2 pack where Fasih keeps its voices, and see whether
+# the app lists it. Everything goes to probe.txt, which the workflow prints in the run summary.
 set +e
 OUT="${GITHUB_WORKSPACE:-$PWD}/probe.txt"
 exec >>"$OUT" 2>&1
 
-echo "=== devices ==="
-adb devices
+PKG=org.pbt.fasih
+VOICES=/data/data/$PKG/files/data/voices
+DEST=$VOICES/Arabic/Marco
 
 echo "=== install ==="
 adb install -r -t Fasih.apk
-echo "install exit=$?"
-
-echo "=== packages ==="
+adb shell pm path $PKG
 adb shell pm list packages | grep -i fasih
-
-echo "=== path ==="
-adb shell pm path org.pbt.fasih
-
-echo "=== launch ==="
-adb shell monkey -p org.pbt.fasih -c android.intent.category.LAUNCHER 1
-sleep 20
-
-echo "=== focus ==="
-adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp"
-
-echo "=== ui dump ==="
-adb shell uiautomator dump /sdcard/ui.xml
-adb pull /sdcard/ui.xml ui.xml
-
-echo "=== ui nodes ==="
-if [ -f ui.xml ]; then
-  tr '>' '>\n' < ui.xml | grep -oE 'text="[^"]+"|content-desc="[^"]+"' | sort -u | head -60
-fi
 
 echo "=== root ==="
 adb root
 sleep 3
 adb wait-for-device
 
-echo "=== data dir ==="
-adb shell ls -la /data/data/org.pbt.fasih/files
-adb shell ls -la /data/data/org.pbt.fasih/files/data
-adb shell ls -la /data/data/org.pbt.fasih/files/data/voices
+echo "=== existing voices ==="
+adb shell ls -la $VOICES
+adb shell ls -la $VOICES/Arabic
+
+echo "=== push the pack ==="
+adb shell mkdir -p $DEST
+for f in pack/data/*; do
+  echo "push $f"
+  adb push "$f" $DEST/
+done
+adb shell ls -la $DEST
+UID_APP=$(adb shell stat -c %u /data/data/$PKG/files/data | tr -d '\r')
+[ -n "$UID_APP" ] || UID_APP=u0_a167
+echo "app uid=$UID_APP"
+adb shell chown -R $UID_APP:$UID_APP $DEST
+adb shell chmod -R 700 $DEST
+adb shell ls -la $DEST
+
+echo "=== relaunch ==="
+adb shell am force-stop $PKG
+adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+sleep 25
+adb shell dumpsys window | grep -E "mCurrentFocus"
+
+echo "=== ui after install ==="
+adb shell uiautomator dump /sdcard/ui2.xml
+adb pull /sdcard/ui2.xml ui2.xml
+if [ -f ui2.xml ]; then
+  tr '>' '>\n' < ui2.xml | grep -oE 'text="[^"]+"|content-desc="[^"]+"' | sort -u | head -40
+fi
+
+echo "=== open the voice menu ==="
+NODE=$(tr '>' '>\n' < ui2.xml | grep -oE 'content-desc="Select Primary Voice[^"]*"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -1)
+echo "node: $NODE"
+B=$(echo "$NODE" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]')
+echo "bounds: $B"
+if [ -n "$B" ]; then
+  set -- $(echo "$B" | tr -d '[]' | tr ',' ' ')
+  adb shell input tap $(( ($1+$3)/2 )) $(( ($2+$4)/2 ))
+  sleep 6
+  adb shell uiautomator dump /sdcard/ui3.xml
+  adb pull /sdcard/ui3.xml ui3.xml
+  echo "=== voice list ==="
+  tr '>' '>\n' < ui3.xml | grep -oE 'text="[^"]+"|content-desc="[^"]+"' | sort -u | head -60
+fi
 
 echo "=== logcat ==="
-adb logcat -d | grep -iE "fasih|rhvoice" | tail -40
+adb logcat -d | grep -iE "fasih|rhvoice|marco" | tail -40
 
 echo "=== end ==="
