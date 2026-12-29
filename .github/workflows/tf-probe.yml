@@ -217,6 +217,39 @@ jobs:
           } catch { "ERR appxlog: $_" }
           Stop-Transcript | Out-Null
 
+      - name: 7 - sign-in probe (needs repo secrets TF_EMAIL / TF_PASSWORD)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        env:
+          TF_EMAIL: ${{ secrets.TF_EMAIL }}
+          TF_PASSWORD: ${{ secrets.TF_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if ([string]::IsNullOrWhiteSpace($env:TF_EMAIL) -or [string]::IsNullOrWhiteSpace($env:TF_PASSWORD)) {
+            "secrets_present=no - skipping sign-in probe (nothing to do)"
+            exit 0
+          }
+          "secrets_present=yes - values are never printed"
+          $p = Get-AppxPackage -Name 'V.I.Developers*' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $p) { 'app not installed in this run - skipping'; exit 0 }
+          $aumid = $p.PackageFamilyName + '!App'
+          Start-Process -FilePath ('shell:AppsFolder\' + $aumid)
+          Start-Sleep -Seconds 15
+          $cs = 'using System; using System.Windows.Automation; public class Uia2 { public static string Click(int pid, string autoId) { var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid); var win = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond); if (win == null) return "no window"; var bc = new PropertyCondition(AutomationElement.AutomationIdProperty, autoId); var btn = win.FindFirst(TreeScope.Descendants, bc); if (btn == null) return "not found " + autoId; object pat; if (!btn.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) return "no invoke " + autoId; ((InvokePattern)pat).Invoke(); return "invoked " + autoId; } public static string Dump(int pid) { var cond = new PropertyCondition(AutomationElement.ProcessIdProperty, pid); var win = AutomationElement.RootElement.FindFirst(TreeScope.Children, cond); if (win == null) return "no window for " + pid; var sb = new System.Text.StringBuilder(); var all = win.FindAll(TreeScope.Descendants, Condition.TrueCondition); int edits = 0; int n = 0; foreach (AutomationElement e in all) { if (n >= 40) break; if (e.Current.ControlType == ControlType.Edit) edits++; sb.AppendLine(n + " " + e.Current.ControlType.ProgrammaticName + " name=" + e.Current.Name + " id=" + e.Current.AutomationId + " offscreen=" + e.Current.IsOffscreen); n++; } sb.AppendLine("edit_fields=" + edits + " total_descendants=" + all.Count); return sb.ToString(); } }'
+          Add-Type -TypeDefinition $cs -ReferencedAssemblies UIAutomationClient,UIAutomationTypes
+          $app = Get-Process -Name 'Tech-Freedom' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($app) {
+            [Uia2]::Click($app.Id, 'WelcomeEmailSignInButton')
+            Start-Sleep -Seconds 20
+          }
+          $edge = Get-Process -Name 'msedge' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+          if ($edge) {
+            "edge_pid=" + $edge.Id + " title=" + $edge.MainWindowTitle
+            "--- edge uia tree (structure only, nothing typed) ---"
+            [Uia2]::Dump($edge.Id)
+          } else { 'no msedge window found' }
+
       - name: 6 - summary
         if: always()
         shell: pwsh
