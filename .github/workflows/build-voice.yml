@@ -11,13 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "check = download and validate a corpus only; smoke = tiny espeak-ng corpus; corpus = train from a real corpus; sample = synthesize sample clips with a voice from a previous run"
+        description: "check = download and validate a corpus only; smoke = tiny espeak-ng corpus; corpus = train from a real corpus; sample = synthesize sample clips with a voice from a previous run; publish = upload the trained pack and sample clips to a public release"
         type: choice
         options:
           - check
           - smoke
           - corpus
           - sample
+          - publish
         default: check
       voice_name:
         description: "Voice name (ASCII, no spaces) - becomes the voice folder name"
@@ -52,9 +53,12 @@ on:
       sample_voice:
         description: "sample mode: the artifact/voice folder name to synthesize with"
         default: "Marco"
+      release_tag:
+        description: "publish mode: the release tag to upload the pack and samples to"
+        default: "voice-pack-v1"
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 concurrency:
@@ -131,7 +135,7 @@ jobs:
           exit $missing
 
       - name: Fetch the trained voice from an earlier run
-        if: inputs.mode == 'sample'
+        if: inputs.mode == 'sample' || inputs.mode == 'publish'
         uses: actions/download-artifact@v4
         with:
           name: fasih-voice-${{ inputs.sample_voice }}
@@ -140,7 +144,7 @@ jobs:
           path: $WORK/prev
 
       - name: Synthesize sample clips
-        if: inputs.mode == 'sample'
+        if: inputs.mode == 'sample' || inputs.mode == 'publish'
         env:
           VOICE: ${{ inputs.sample_voice }}
         run: |
@@ -170,7 +174,7 @@ jobs:
           ls -l "$WORK/samples"
 
       - name: Upload sample clips
-        if: inputs.mode == 'sample'
+        if: inputs.mode == 'sample' || inputs.mode == 'publish'
         uses: actions/upload-artifact@v4
         with:
           name: fasih-samples-${{ inputs.sample_voice }}
@@ -437,6 +441,24 @@ jobs:
           path: /mnt/work/deliverables
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish the pack and the sample clips
+        if: inputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+          VOICE: ${{ inputs.sample_voice }}
+        run: |
+          set -euo pipefail
+          PACK="$WORK/prev/packs/Fasih-voice-$VOICE.zip"
+          test -f "$PACK" || { echo "no pack in the artifact"; ls -R "$WORK/prev" | head -40; exit 1; }
+          ls -l "$PACK"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes "Fasih premium voice pack ($VOICE) and sample clips, built by the build-fasih-voice workflow." --latest=false
+          fi
+          gh release upload "$TAG" "$PACK" --clobber
+          for f in "$WORK"/samples/*.wav; do gh release upload "$TAG" "$f" --clobber; done
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"'
 
       - name: Summary
         if: always()
