@@ -31,11 +31,10 @@ jobs:
 
       - name: Download the app and the pack
         run: |
-          set -euo pipefail
           curl -fL --retry 3 -o Fasih.apk "${{ inputs.apk_url }}"
           curl -fL --retry 3 -o pack.zip "${{ inputs.pack_url }}"
           ls -l Fasih.apk pack.zip
-          mkdir -p pack && unzip -q pack.zip -d pack && find pack -type f | head -20
+          mkdir -p pack && unzip -q pack.zip -d pack && find pack -type f | sort
 
       - name: Run the emulator
         uses: reactivecircus/android-emulator-runner@v2
@@ -46,25 +45,27 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
-            set -x
-            adb root || true
-            adb wait-for-device
-            adb install -r Fasih.apk
-            PKG=org.pbt.fasih
-            adb shell am start -n $PKG/.MainActivity || true
-            sleep 15
-            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true
-            adb shell uiautomator dump /sdcard/ui.xml || true
-            adb pull /sdcard/ui.xml ui.xml || true
-            cat ui.xml | head -c 4000 || true
-            adb shell pm path $PKG
-            adb shell run-as $PKG ls -R files 2>&1 | head -40 || true
-            adb logcat -d | tail -200
+            set +e
+            echo "=== devices ==="; adb devices
+            echo "=== install ==="; adb install -r -t Fasih.apk; echo "install exit=$?"
+            echo "=== packages ==="; adb shell pm list packages | grep -i fasih
+            echo "=== path ==="; adb shell pm path org.pbt.fasih
+            echo "=== launch ==="; adb shell monkey -p org.pbt.fasih -c android.intent.category.LAUNCHER 1
+            sleep 20
+            echo "=== focus ==="; adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp"
+            echo "=== ui ==="; adb shell uiautomator dump /sdcard/ui.xml; adb pull /sdcard/ui.xml ui.xml
+            echo "=== ui text nodes ==="
+            tr '>' '>\n' < ui.xml | grep -oE 'text="[^"]+"|content-desc="[^"]+"|resource-id="[^"]+"' | sort -u | head -60
+            echo "=== data dir ==="; adb root; sleep 3; adb shell ls -la /data/data/org.pbt.fasih/files 2>&1
+            adb shell ls -la /data/data/org.pbt.fasih/files/data 2>&1
+            adb shell ls -la /data/data/org.pbt.fasih/files/data/voices 2>&1
+            echo "=== logcat ==="; adb logcat -d | grep -iE "fasih|rhvoice" | tail -40
+            echo "=== done ==="
+            exit 0
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: emulator-probe
-          path: |
-            ui.xml
+          path: ui.xml
           if-no-files-found: ignore
