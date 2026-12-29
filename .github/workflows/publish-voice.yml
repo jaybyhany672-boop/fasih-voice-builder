@@ -35,13 +35,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Prepare work dir
+        run: |
+          sudo mkdir -p /mnt/work
+          sudo chown -R "$USER":"$USER" /mnt/work
+
       - name: Fetch the pack artifact
         uses: actions/download-artifact@v4
         with:
           name: ${{ inputs.pack_artifact }}
           run-id: ${{ inputs.pack_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: pack
+          path: /mnt/work/pack
 
       - name: Fetch the samples artifact
         continue-on-error: true
@@ -50,12 +55,12 @@ jobs:
           name: ${{ inputs.samples_artifact }}
           run-id: ${{ inputs.samples_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: samples
+          path: /mnt/work/samples
 
       - name: Show what arrived
         run: |
           set -euo pipefail
-          find . -maxdepth 3 -type f -printf '%s %p\n' | sort -k2 | head -40
+          find /mnt/work -maxdepth 3 -type f -printf '%s %p\n' | sort -k2 | head -40
 
       - name: Publish the pack and the sample clips
         env:
@@ -65,8 +70,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          PACK="pack/packs/Fasih-voice-$VOICE.zip"
-          test -f "$PACK" || { echo "no pack at $PACK"; find . -name '*.zip' -printf '%s %p\n'; exit 1; }
+          PACK="/mnt/work/pack/packs/Fasih-voice-$VOICE.zip"
+          test -f "$PACK" || { echo "no pack at $PACK"; find /mnt/work -name '*.zip' -printf '%s %p\n'; exit 1; }
           ls -l "$PACK"
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$REPO" --title "$TAG" \
@@ -74,5 +79,5 @@ jobs:
           fi
           gh release upload "$TAG" "$PACK" --repo "$REPO" --clobber
           shopt -s nullglob
-          for f in samples/*.wav; do gh release upload "$TAG" "$f" --repo "$REPO" --clobber; done
+          for f in /mnt/work/samples/*.wav; do gh release upload "$TAG" "$f" --repo "$REPO" --clobber; done
           gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | "\(.name) \(.size)"'
