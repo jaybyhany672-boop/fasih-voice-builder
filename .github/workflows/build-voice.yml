@@ -11,12 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "check = download and validate a corpus only; smoke = tiny espeak-ng corpus; corpus = train from a real corpus"
+        description: "check = download and validate a corpus only; smoke = tiny espeak-ng corpus; corpus = train from a real corpus; sample = synthesize sample clips with a voice from a previous run"
         type: choice
         options:
           - check
           - smoke
           - corpus
+          - sample
         default: check
       voice_name:
         description: "Voice name (ASCII, no spaces) - becomes the voice folder name"
@@ -45,9 +46,16 @@ on:
       workers:
         description: "parallel workers for training"
         default: "4"
+      sample_run_id:
+        description: "sample mode: the run id whose fasih-voice artifact holds the trained voice"
+        default: "52419491857"
+      sample_voice:
+        description: "sample mode: the artifact/voice folder name to synthesize with"
+        default: "Marco"
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build-fasih-voice
@@ -121,6 +129,54 @@ jobs:
             if [ -e "$f" ]; then ls -l "$f"; else echo "MISSING: $f"; missing=1; fi
           done
           exit $missing
+
+      - name: Fetch the trained voice from an earlier run
+        if: inputs.mode == 'sample'
+        uses: actions/download-artifact@v4
+        with:
+          name: fasih-voice-${{ inputs.sample_voice }}
+          run-id: ${{ inputs.sample_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: $WORK/prev
+
+      - name: Synthesize sample clips
+        if: inputs.mode == 'sample'
+        env:
+          VOICE: ${{ inputs.sample_voice }}
+        run: |
+          set -euo pipefail
+          B="$WORK/fasih/native/fasih-engine"
+          V="$WORK/prev/voice"
+          test -f "$V/voice.info" || { echo "no voice.info in the artifact"; ls -R "$WORK/prev" | head -40; exit 1; }
+          D="$WORK/rhv-data"
+          mkdir -p "$D/languages" "$D/voices/Arabic"
+          cp -r "$WORK/fasih/app/src/main/assets/data/languages/Arabic_fasih" "$D/languages/"
+          cp -r "$WORK/fasih/app/src/main/assets/data/languages/Arabic" "$D/languages/"
+          cp -r "$V" "$D/voices/Arabic/$VOICE"
+          # the engine's Arabic premium voices read through the Arabic_fasih language data
+          sed -i 's/^language=.*/language=Arabic_fasih/' "$D/voices/Arabic/$VOICE/voice.info"
+          grep -E '^(name|language|gender)=' "$D/voices/Arabic/$VOICE/voice.info" || true
+          export RHVOICE_DATA_PATH="$D"
+          mkdir -p "$WORK/samples"
+          printf '%s\n' "السَّلَامُ عَلَيْكُمْ وَرَحْمَةُ اللهِ." > "$WORK/s1.txt"
+          printf '%s\n' "أَنَا أَقْرَأُ صَفْحَةً مِنْ كِتَابٍ عَرَبِيٍّ قَدِيمٍ، وَالْجَوُّ هَادِئٌ هَذَا الصَّبَاحَ." > "$WORK/s2.txt"
+          printf '%s\n' "فِي صَبَاحِ كُلِّ يَوْمٍ يَجْلِسُ الطَّالِبُ إِلَى مَكْتَبِهِ، يَفْتَحُ دَفْتَرَهُ، وَيَبْدَأُ فِي قِرَاءَةِ الدَّرْسِ الْجَدِيدِ بِصَوْتٍ مُرْتَفِعٍ قَلِيلًا، ثُمَّ يُعِيدُ مَا قَرَأَهُ عَلَى نَفْسِهِ حَتَّى يَثْبُتَ فِي ذَاكِرَتِهِ." > "$WORK/s3.txt"
+          i=1
+          for t in s1 s2 s3; do
+            "$B/build/rhvoice/b/src/test/RHVoice-test" -i "$WORK/$t.txt" -o "$WORK/samples/sample-$i.wav" -p "$VOICE" -R 24000 -r 100 || { echo "synthesis failed for $t"; exit 1; }
+            echo "$t -> $(stat -c%s "$WORK/samples/sample-$i.wav") bytes, $(python3 -c "import wave,sys;w=wave.open('$WORK/samples/sample-$i.wav');print(round(w.getnframes()/w.getframerate(),1))") s"
+            i=$((i+1))
+          done
+          ls -l "$WORK/samples"
+
+      - name: Upload sample clips
+        if: inputs.mode == 'sample'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fasih-samples-${{ inputs.sample_voice }}
+          path: $WORK/samples
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Python dependencies
         run: |
@@ -319,7 +375,7 @@ jobs:
           du -sh "$WORK/corpus"
 
       - name: Train premium voice
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'smoke' || inputs.mode == 'corpus'
         env:
           NAME: ${{ inputs.voice_name }}
           LANG: ${{ inputs.language }}
@@ -337,14 +393,14 @@ jobs:
           du -sh "$WORK/voice-work/voice/$NAME"
 
       - name: Prune voice
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'smoke' || inputs.mode == 'corpus'
         run: |
           set -euo pipefail
           cd "$WORK/fasih"
           bash native/fasih-engine/unit/prune_voice.sh "$WORK/voice-work" "${{ inputs.voice_name }}"
 
       - name: Build voice pack
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'smoke' || inputs.mode == 'corpus'
         env:
           NAME: ${{ inputs.voice_name }}
         run: |
@@ -358,7 +414,7 @@ jobs:
           ls -l "$WORK/packs"
 
       - name: Collect deliverables
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'smoke' || inputs.mode == 'corpus'
         run: |
           set -euo pipefail
           V="$WORK/voice-work/voice/${{ inputs.voice_name }}"
@@ -374,7 +430,7 @@ jobs:
           du -sh "$D" "$D"/*
 
       - name: Upload voice artifact
-        if: inputs.mode != 'check'
+        if: inputs.mode == 'smoke' || inputs.mode == 'corpus'
         uses: actions/upload-artifact@v4
         with:
           name: fasih-voice-${{ inputs.voice_name }}
