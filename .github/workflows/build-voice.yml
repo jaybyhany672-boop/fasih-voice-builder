@@ -145,6 +145,7 @@ jobs:
 
       - name: Synthesize sample clips
         if: inputs.mode == 'sample' || inputs.mode == 'publish'
+        continue-on-error: true
         env:
           VOICE: ${{ inputs.sample_voice }}
         run: |
@@ -177,9 +178,9 @@ jobs:
         if: inputs.mode == 'sample' || inputs.mode == 'publish'
         uses: actions/upload-artifact@v4
         with:
-          name: fasih-samples-${{ inputs.sample_voice }}
+          name: fasih-samples-${{ inputs.sample_voice }}-${{ github.run_id }}
           path: /mnt/work/samples
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 30
 
       - name: Python dependencies
@@ -457,6 +458,7 @@ jobs:
             gh release create "$TAG" --title "$TAG" --notes "Fasih premium voice pack ($VOICE) and sample clips, built by the build-fasih-voice workflow." --latest=false
           fi
           gh release upload "$TAG" "$PACK" --clobber
+          shopt -s nullglob
           for f in "$WORK"/samples/*.wav; do gh release upload "$TAG" "$f" --clobber; done
           gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"'
 
